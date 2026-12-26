@@ -4,7 +4,7 @@ import json
 import signal
 from pathlib import Path
 import sys
-from . import VERSION
+from . import VERSION, usage
 from .common import SafetyError
 from .providers.openai import OpenAI
 from .providers.anthropic import Anthropic
@@ -12,7 +12,10 @@ from .providers.anthropic import Anthropic
 
 def _stop(*_):
     # Cancel from the menu: unwind so sign-in helpers are stopped and staging is removed.
-    raise SystemExit(130)
+    # A limit check instead ends early by itself, so a login it just renewed is still saved.
+    usage.CANCEL.set()
+    if sys.argv[2:3] != ['usage']:
+        raise SystemExit(130)
 
 
 def main():

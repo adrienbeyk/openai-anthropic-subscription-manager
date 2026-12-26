@@ -201,9 +201,24 @@ agent_pids() {
   done
 }
 # Reopen the main copy. With a second copy running, plain `open -a` would only
-# bring that copy forward.
+# bring that copy forward. The same happens with a copy that froze while quitting:
+# macOS still lists it as open. So check that the app came up, and start a new one if not.
 open_app() {
+  local i
   if [ -n "$(other_copy_pids)" ]; then open -n -a "$1"; else open -a "$1"; fi
+  for i in {1..${CODEX_OPEN_TIMEOUT:-8}}; do app_is_running && return 0; sleep 1; done
+  open -n -a "$1"
+  for i in {1..${CODEX_OPEN_TIMEOUT:-8}}; do app_is_running && return 0; sleep 1; done
+  note "the account is switched, but $(basename "$1" .app) did not open; open it from Applications"
+}
+# A process stuck inside macOS (state U or E) ignores every signal, a kill included.
+app_is_frozen() {
+  local pid stat
+  for pid in $(pgrep -f "Contents/MacOS/(ChatGPT|Codex)$"); do
+    stat=$(ps -o stat= -p "$pid" 2>/dev/null)
+    [[ "$stat" == *[UE]* ]] && return 0
+  done
+  return 1
 }
 # The menu bar app holds this lock while it calls the engine; from a terminal the
 # engine takes it, so a limit check never renews a login while it is switched.
@@ -234,7 +249,9 @@ stop_app() {
   if [ -n "$(other_copy_pids)" ]; then
     pid=$(main_pid); [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null
   else
-    osascript -e "tell application \"$(basename "$app" .app)\" to quit" >/dev/null 2>&1
+    # Without the limit, a frozen app would hold this up for two minutes.
+    osascript -e "with timeout of 10 seconds" -e "tell application \"$(basename "$app" .app)\" to quit" \
+      -e "end timeout" >/dev/null 2>&1
   fi
   deadline=$((SECONDS + QUIT_TIMEOUT))
   while app_is_running && [ $SECONDS -lt $deadline ]; do sleep 1; done
@@ -243,6 +260,7 @@ stop_app() {
   pid=$(agent_pids); [ -n "$pid" ] && kill -TERM ${=pid} 2>/dev/null
   sleep 2
   pid=$(agent_pids); [ -n "$pid" ] && kill -KILL ${=pid} 2>/dev/null
+  app_is_running && app_is_frozen && err "$(basename "$app" .app) is frozen inside macOS and cannot be closed. Restart this Mac, then switch. Nothing was changed."
   app_is_running && err "could not stop $(basename "$app"); close it manually and retry"
   return 0
 }
@@ -404,7 +422,7 @@ case "${1:-}" in
   quota)   cmd_quota ;;
   doctor)  cmd_doctor ;;
   repair-projects) shift; cmd_repair_projects "$@" ;;
-  version) print -r -- "1.3.0" ;;
+  version) print -r -- "1.3.1" ;;
   *) cat >&2 <<'EOF'
 codex-account-switch — account switching for the OpenAI Codex macOS desktop app
 

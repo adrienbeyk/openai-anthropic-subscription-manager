@@ -454,7 +454,12 @@ class Anthropic:
             cookies = data / 'Cookies'
             self.safe_path(cookies)
             # SQLite's read-only backup includes committed WAL contents while Claude runs.
-            staging = Path(tempfile.mkdtemp(prefix='.tracking-', dir=self.env.store))
+            # Built next to its final place: publishing is then a plain rename. Moving a folder
+            # to another folder takes a disk-wide macOS lock, and can freeze behind other apps.
+            saved = private_dir(self.env.store / 'profiles')
+            for place in (self.env.store, saved):
+                usage.sweep(place, ('.tracking-',))
+            staging = Path(tempfile.mkdtemp(prefix='.tracking-', dir=saved))
             try:
                 snapshot = staging / 'Cookies'
                 self._snapshot_cookies(snapshot, data)
@@ -485,7 +490,6 @@ class Anthropic:
                         'identity': fields['lastKnownAccountUuid'], 'machine': self.env.machine,
                         'version': version, 'automatic': True, 'fingerprint': fingerprint, 'saved': datetime.now(timezone.utc).isoformat(),
                         'auth_sha256': digest(staging / 'auth.json'), 'cookies_sha256': digest(snapshot)})
-                    private_dir(root.parent)
                     os.rename(staging, root)
                 self._remember(root, config)
                 self._prune_quietly(snapshots=True)
@@ -495,7 +499,7 @@ class Anthropic:
                     shutil.rmtree(staging)  # Only our unpublished temporary snapshot.
 
     def save(self, name):
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             config = self.guard()
             self._capture(name_checked(name), config)
             return {'message': 'Claude login saved. Tokens remain encrypted. Reopen Claude to check the account.'}
@@ -509,7 +513,7 @@ class Anthropic:
         return self._change_login(None)
 
     def sync_history(self):
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             config = self.guard()
             identity = self.auth(config)['lastKnownAccountUuid']
             root = self.history.prepare(identity, identity)
@@ -533,7 +537,7 @@ class Anthropic:
         return name
 
     def _change_login(self, name):
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             config = self.guard()
             signed_in = any(config.get(k) for k in AUTH_KEYS if k != 'lastKnownAccountUuid')
             if signed_in:
@@ -651,7 +655,7 @@ class Anthropic:
         write_json(root / 'journal.json', journal)
 
     def undo(self):
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             self.stopped()
             self.compatible()
             items = sorted((self.env.store / 'transactions').glob('*/journal.json'), key=lambda p: p.stat().st_mtime_ns, reverse=True)
@@ -1010,7 +1014,7 @@ class Anthropic:
         (encrypted settings and cookies), so no new sign-in is needed.
         """
         uuid.UUID(identity)
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             self.safe_path(self.env.store)
             if self.pending():
                 raise SafetyError('An interrupted switch needs recovery first. Use Undo.')
@@ -1062,7 +1066,7 @@ class Anthropic:
         pids = self.side_open().get(identity, [])
         if pids and not self._quit(pids):
             raise SafetyError('The side-by-side copy did not close. Quit it from its own menu.')
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             self._sync_sides()
         return {'message': 'Closed the side-by-side copy.' if pids else 'It was not open.'}
 
@@ -1103,8 +1107,8 @@ class Anthropic:
         with ThreadPoolExecutor(max_workers=4) as pool:
             readings = list(pool.map(lambda i: self._probe_claude(cli, i), todo))
         for identity, (reading, email) in zip(todo, readings):
-            if reading is BUSY:
-                continue  # A sign-in or another check is using this account's folder.
+            if reading is BUSY or (usage.CANCEL.is_set() and not reading):
+                continue  # A sign-in or another check is using this account's folder, or a switch came first.
 
             def change(entry, reading=reading, email=email):
                 entry['checked'] = usage.now()
@@ -1114,7 +1118,7 @@ class Anthropic:
                     entry.update({'windows': reading['windows'], 'at': usage.now(), 'source': 'live', 'needs_login': False})
                     if reading.get('plan'):
                         entry['plan'] = reading['plan']
-                else:
+                elif reading is usage.SIGNED_OUT:
                     entry['needs_login'] = True
             cache.update('anthropic', identity, change)
         return {'message': 'Claude limits updated.', 'checked': len(todo)}
@@ -1175,7 +1179,7 @@ class Anthropic:
         return {'message': 'Live usage is on for %s.' % (account.get('emailAddress') or label)}
 
     def remove(self, identity):
-        with locked(self.env.store):
+        with locked(self.env.store, wait=15):
             config = read_json(self.env.config)
             if identity == config.get('lastKnownAccountUuid'):
                 raise SafetyError('Switch to another account before removing this one.')

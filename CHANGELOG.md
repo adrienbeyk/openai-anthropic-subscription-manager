@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.2
+
+- Fixed: **Switch did nothing** and the spinner never stopped. One account check frozen by macOS left the panel waiting forever, so later clicks were silently put on hold. Every check now has a time limit, each provider is read on its own, and a click always answers at once.
+- Fixed: a limit check that could not close its helper kept the account locked for hours. It now gives up after a few seconds, and a switch ends a running check early instead of waiting for it.
+- Fixed: Codex did not reopen after a switch when an earlier copy had frozen while quitting. The switcher now checks that Codex came up and starts a new copy if it did not. If Codex itself is frozen and cannot be closed, it says so and changes nothing.
+- A login renewed by a check that was cut off is saved back before its temporary copy is removed, so that account keeps working.
+- "Sign in again" appears only when the provider refuses the login, not when a check fails because the Mac is offline or the provider is slow.
+- When something has been stuck for more than ten minutes, the panel says since when and what clears it.
+- After a Codex switch the panel says which account is in use, instead of technical text.
+- Installing an update copies the new app in first, then swaps it.
+
 ## 2.1.1
 
 - The app is now called **AI Subscription Manager** (the README, pictures, Homebrew cask and release titles too). Saved logins, settings and side-by-side windows are kept: it is the same app with the same identity.

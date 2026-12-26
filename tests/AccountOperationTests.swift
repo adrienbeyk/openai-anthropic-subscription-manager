@@ -119,6 +119,53 @@ import Foundation
             do { _ = try op.perform(.anthropic, "switch", "work", launch: true); preconditionFailure() } catch {}
             precondition(attempts == 3 && opens == 1)
         }
+        check("A switch still running is never followed by opening Claude") {
+            var opens = 0
+            let op = AccountOperation(run: { _, command, _ in
+                if command == "switch" { throw ServiceFailure(message: "still running", unfinished: true) }
+                return Data("{}".utf8)
+            }, closeClaude: { true }, openClaude: { opens += 1 })
+            do { _ = try op.perform(.anthropic, "switch", "work", launch: true); preconditionFailure() } catch {}
+            precondition(opens == 0)
+        }
+        func shell(_ script: String) -> Process {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", script]; return p
+        }
+        check("A stuck check is stopped, a login change is never cut off") {
+            let deaf = shell("trap '' TERM; while :; do sleep 0.2; done"), start = Date()
+            do { _ = try AccountService.finish(deaf, within: Patience(seconds: 0.5, stop: true), grace: 0.5); preconditionFailure() } catch {}
+            precondition(!deaf.isRunning && Date().timeIntervalSince(start) < 5)
+            let change = shell("sleep 3")
+            do { _ = try AccountService.finish(change, within: Patience(seconds: 0.3, stop: false)); preconditionFailure() }
+            catch { precondition((error as? ServiceFailure)?.unfinished == true) }
+            precondition(change.isRunning)
+            precondition(!Patience.of("switch").stop && !Patience.of("undo").stop && Patience.of("status").stop)
+        }
+        try check("Switch works while account checks are frozen") {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-test-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let log = folder.appendingPathComponent("log"), script = folder.appendingPathComponent("handler.py")
+            try Data("""
+            import json, sys, time
+            open(\(String(reflecting: log.path)), 'a').write(' '.join(sys.argv[1:]) + '\\n')
+            if sys.argv[2] == 'status': time.sleep(9)
+            print(json.dumps({'message': 'Codex now uses b@example.com.'}))
+            """.utf8).write(to: script)
+            AccountService.shared.handler = script.path
+            let model = AccountModel(), start = Date()
+            model.refresh()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            let row = try JSONDecoder().decode(AccountProfile.self, from: Data(#"{"name":"b","identity":"b","email":"b@example.com"}"#.utf8))
+            model.switchTo(.openai, row)
+            precondition(model.busy == "Switching Codex to b@example.com…")  // The click is answered at once.
+            var seen = ""
+            while !seen.contains("openai switch b"), Date().timeIntervalSince(start) < 8 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                seen = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            }
+            precondition(seen.contains("openai switch b"), "The click was lost behind a frozen check")
+        }
         print("Passed \(passed) lifecycle and label checks.")
     }
 }

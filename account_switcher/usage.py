@@ -11,16 +11,33 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from .common import atomic, private_dir, read_json, write_json, SafetyError, locked
 
 CACHE_TTL_ACTIVE = 300   # the account in use changes fast: recheck on open after 5 min
 CACHE_TTL_OTHER = 3600   # saved accounts only change if used elsewhere
 PROBE_TIMEOUT = 25
+CANCEL = threading.Event()  # Set when the menu needs the account now: checks end early and record nothing.
+
+
+class _SignedOut:
+    """A provider's clear answer that a login no longer works. Falsy: it carries no reading.
+
+    Anything else that goes wrong (offline, slow, a provider error) is None: the
+    last reading stays, and nobody is asked to sign in again.
+    """
+    def __bool__(self):
+        return False
+
+
+SIGNED_OUT = _SignedOut()
+SIGN_IN_ERROR = re.compile(r'your refresh token|sign in again|authentication required|unauthori[sz]ed|\b401\b', re.I)
 
 
 def now():
@@ -156,7 +173,7 @@ def _converse(argv, env, cwd, first, on_message):
             send(obj)
         deadline = time.monotonic() + PROBE_TIMEOUT
         closed = False
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not CANCEL.is_set():
             while b'\n' in pending:
                 line, pending = pending.split(b'\n', 1)
                 try:
@@ -183,12 +200,15 @@ def _converse(argv, env, cwd, first, on_message):
             proc.stdin.close()
         except OSError:
             pass
-        proc.terminate()
-        try:
-            proc.wait(5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        # Never wait without a limit: a child frozen inside macOS ignores even a kill,
+        # and this check holds the lock that a switch needs.
+        for end in (proc.terminate, proc.kill):
+            end()
+            try:
+                proc.wait(3)
+                break
+            except subprocess.TimeoutExpired:
+                continue
         proc.stdout.close()
 
 
@@ -275,7 +295,7 @@ def probe_codex(auth_file, read_only=False, workdir=None):
         atomic(home / 'auth.json', payload)
         env = clean_env(('OPENAI_API_KEY', 'CODEX_API_KEY'))
         env['CODEX_HOME'] = str(home)
-        replies = {}
+        replies, refused = {}, []
 
         def on_message(m, send):
             if m.get('id') == 1:
@@ -284,6 +304,8 @@ def probe_codex(auth_file, read_only=False, workdir=None):
                 send({'id': 3, 'method': 'account/read', 'params': {}})
             elif m.get('id') in (2, 3):
                 replies[m['id']] = m.get('result') if 'error' not in m else None
+                if 'error' in m and SIGN_IN_ERROR.search(json.dumps(m['error'])):
+                    refused.append(m['id'])
             return 2 in replies and 3 in replies
 
         _converse([codex_cli(), 'app-server', '-c', 'analytics.enabled=false'], env, str(home),
@@ -293,7 +315,7 @@ def probe_codex(auth_file, read_only=False, workdir=None):
         after = (home / 'auth.json').read_bytes() if (home / 'auth.json').exists() else payload
         refreshed = after if after != payload and not read_only else None
         if not replies.get(2):
-            return None, refreshed
+            return SIGNED_OUT if refused else None, refreshed
         return parse_codex(replies.get(2), replies.get(3)), refreshed
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -402,7 +424,11 @@ def probe_claude(cli, config_dir):
               [{'type': 'control_request', 'request_id': 'init', 'request': {'subtype': 'initialize'}},
                {'type': 'control_request', 'request_id': 'usage', 'request': {'subtype': 'get_usage'}}], on_message)
     r = reply.get('r') or {}
-    return parse_claude(r.get('response')) if r.get('subtype') != 'error' else None
+    if r.get('subtype') == 'error':
+        return None
+    if isinstance(r.get('response'), dict) and r['response'].get('rate_limits_available') is False:
+        return SIGNED_OUT
+    return parse_claude(r.get('response'))
 
 
 def claude_auth_status(cli, config_dir):

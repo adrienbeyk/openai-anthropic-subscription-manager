@@ -437,6 +437,14 @@ class ProcessHelperTests(unittest.TestCase):
 
 
 class EngineSideTests(unittest.TestCase):
+    def test_codex_is_opened_anew_when_macos_only_finds_a_frozen_copy(self):
+        stubs = 'note() { print -- "$*" }\nother_copy_pids() { :; }\nopen() { print -- "open $*"; [[ "$1" == -n ]] && up=1; return 0 }\n' \
+                'app_is_running() { [ -n "${up:-}" ] }\n'
+        with tempfile.TemporaryDirectory() as t:
+            r = self.zsh(stubs + engine_function('open_app') + '\nopen_app /Applications/Example.app', t, CODEX_OPEN_TIMEOUT='1')
+        self.assertEqual(r.stdout.split('\n')[:2], ['open -a /Applications/Example.app', 'open -n -a /Applications/Example.app'])
+        self.assertNotIn('did not open', r.stdout)
+
     def zsh(self, script, home, **env):
         return subprocess.run(['/bin/zsh', '-f', '-c', script], capture_output=True, text=True,
                               env={'HOME': str(home), 'PATH': '/usr/bin:/bin', **env})

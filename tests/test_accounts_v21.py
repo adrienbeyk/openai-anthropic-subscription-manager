@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from account_switcher import usage
-from account_switcher.common import SafetyError, read_json, write_json
+from account_switcher.common import SafetyError, locked, read_json, write_json
 from account_switcher.providers import anthropic as anthropic_mod
 from account_switcher.providers.openai import OpenAI, claims
 import test_combined_switcher as tcs
@@ -296,11 +298,87 @@ class OpenAITests(unittest.TestCase):
         row = [r for r in self.p.status()['profiles'] if r['name'] == 'home'][0]
         self.assertEqual(row['windows'][0]['used'], 5.0); self.assertEqual(row['source'], 'live')
 
-    def test_failed_probe_marks_sign_in_needed(self):
+    def home_row(self):
+        return [r for r in self.p.status()['profiles'] if r['name'] == 'home'][0]
+
+    def test_only_a_refused_login_asks_for_a_new_sign_in(self):
+        with patch.object(usage, 'probe_codex', return_value=(None, None)):  # Offline, slow or a provider error.
+            self.p.refresh_usage(force=True)
+        self.assertFalse(self.home_row()['needs_login'])
+        with patch.object(usage, 'probe_codex', return_value=(usage.SIGNED_OUT, None)):
+            self.p.refresh_usage(force=True)
+        self.assertTrue(self.home_row()['needs_login'])
+        for text in ('Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+                     'codex account authentication required to read rate limits', 'failed: 401 Unauthorized'):
+            self.assertTrue(usage.SIGN_IN_ERROR.search(text))
+        for text in ('error sending request for url', 'Failed to refresh token: 503', 'timed out'):
+            self.assertFalse(usage.SIGN_IN_ERROR.search(text))
+
+    def leftover(self, email, account, renewed, refresh):
+        d = self.store / '.codex-probe-cutoff'; d.mkdir()
+        data = json.loads(token(email, account)); data['last_refresh'] = renewed
+        data['tokens']['refresh_token'] = refresh
+        (d / 'auth.json').write_text(json.dumps(data)); return d
+
+    def test_a_login_renewed_by_a_cut_off_check_is_saved_before_a_switch(self):
+        saved = self.store / 'home/auth.json'
+        d = self.leftover('h@example.com', 'acct-h', '2026-12-25T10:00:00Z', 'renewed')
+        with patch.object(self.p, 'run', side_effect=lambda *a: self.assertIn('renewed', saved.read_text()) or '{"json": 1}'):
+            self.assertEqual(self.p.action('switch', 'home')['message'], 'Codex now uses h@example.com.')
+        self.assertFalse(d.exists()); self.assertIn('renewed', saved.read_text())
+        # An older copy, or another account's, is only tidied away.
+        for email, account, when in (('h@example.com', 'acct-h', '2026-12-24T10:00:00Z'), ('x@example.com', 'acct-x', '2026-12-26T10:00:00Z')):
+            before = saved.read_bytes(); d = self.leftover(email, account, when, 'other')
+            self.p._rescue_checks()
+            self.assertEqual(saved.read_bytes(), before); self.assertFalse(d.exists())
+
+    def test_a_check_ended_for_a_switch_records_nothing(self):
+        usage.CANCEL.set(); self.addCleanup(usage.CANCEL.clear)
         with patch.object(usage, 'probe_codex', return_value=(None, None)):
             self.p.refresh_usage(force=True)
-        row = [r for r in self.p.status()['profiles'] if r['name'] == 'home'][0]
-        self.assertTrue(row['needs_login'])
+        self.assertIsNone(self.p.cache.get('openai', 'home'))
+
+
+class NothingWaitsForeverTests(unittest.TestCase):
+    """A child frozen inside macOS ignores even a kill. It once held the switch lock for 12 hours."""
+
+    def test_a_frozen_child_is_left_behind(self):
+        started = []
+
+        class Frozen(subprocess.Popen):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k); started.append(self)
+
+            def terminate(self): pass
+
+            def kill(self): pass
+
+            def wait(self, timeout=None):
+                if timeout is None:
+                    raise AssertionError('waited without a limit')
+                raise subprocess.TimeoutExpired('codex', timeout)
+        try:
+            with patch.object(subprocess, 'Popen', Frozen), patch.object(usage, 'PROBE_TIMEOUT', 0.2):
+                self.assertFalse(usage._converse(['/bin/sleep', '20'], {}, '/', [], lambda *_: False))
+        finally:
+            for p in started:
+                os.kill(p.pid, 9); subprocess.Popen.wait(p)
+
+    def test_cancel_ends_a_check_at_once(self):
+        usage.CANCEL.set(); self.addCleanup(usage.CANCEL.clear)
+        at = time.monotonic()
+        usage._converse(['/bin/sleep', '20'], {}, '/', [], lambda *_: False)
+        self.assertLess(time.monotonic() - at, 3)
+
+    def test_a_long_held_lock_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            with locked(d, what='Codex account'):
+                with self.assertRaisesRegex(SafetyError, 'Try again in a moment'):
+                    with locked(d, what='Codex account'): pass
+                (Path(d) / '.lock').write_text('%d %d' % (os.getpid(), time.time() - 3600))
+                with self.assertRaisesRegex(SafetyError, 'stuck since .*Restart this Mac'):
+                    with locked(d, what='Codex account'): pass
+            self.assertEqual((Path(d) / '.lock').read_text(), '')
 
 
 if __name__ == '__main__':

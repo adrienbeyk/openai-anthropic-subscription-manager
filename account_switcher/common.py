@@ -75,13 +75,41 @@ def read_json(path):
     return result
 
 
+STALLED_AFTER = 600
+
+
+def _sign(lock, text):
+    """Who holds the lock and since when, so a later caller can say so. Best effort."""
+    try:
+        lock.seek(0)
+        lock.truncate()
+        lock.write(text)
+        lock.flush()
+    except OSError:
+        pass
+
+
+def _stalled(lock, what):
+    """A clear message when the lock's holder has been at it far longer than any real operation."""
+    try:
+        lock.seek(0)
+        pid, since = (int(n) for n in lock.read(64).split())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return ''
+    if time.time() - since < STALLED_AFTER:
+        return ''
+    return ("An earlier %s operation has been stuck since %s. Restart this Mac to clear it; your saved logins are kept."
+            % (what, time.strftime('%H:%M', time.localtime(since))))
+
+
 @contextlib.contextmanager
 def locked(root, wait=0, what='Claude account'):
     root = private_dir(root)
     path = root / '.lock'
     if path.is_symlink():
         raise SafetyError("Unsafe lock path.")
-    with path.open('a') as lock:
+    with path.open('a+') as lock:
         os.chmod(path, 0o600)
         deadline = time.monotonic() + wait
         while True:
@@ -90,9 +118,14 @@ def locked(root, wait=0, what='Claude account'):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise SafetyError("Another %s operation is running. Try again in a moment." % what)
+                    raise SafetyError(_stalled(lock, what) or
+                                      "Another %s operation is running. Try again in a moment." % what)
                 time.sleep(0.25)
-        yield
+        _sign(lock, '%d %d' % (os.getpid(), time.time()))
+        try:
+            yield
+        finally:
+            _sign(lock, '')
 
 
 def trash(path, label, home=None):

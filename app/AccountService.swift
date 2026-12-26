@@ -56,6 +56,8 @@ struct ProviderSnapshot: Decodable {
 
 struct ServiceFailure: LocalizedError {
     let message: String
+    /// The helper is still running; its files may still change.
+    var unfinished = false
     var errorDescription: String? { message }
 }
 
@@ -66,25 +68,68 @@ final class ProcessOutput {
     func get() -> Data { lock.lock(); defer { lock.unlock() }; return bytes }
 }
 
+/// How long the panel waits for its helper. Nothing here may wait forever: one helper
+/// frozen by macOS once left the panel "refreshing" for hours, with every Switch click ignored.
+struct Patience {
+    let seconds: Double
+    /// Reading can be stopped at any time. A command that changes logins is never cut off:
+    /// the panel stops waiting for it and says so, and its lock keeps other changes out.
+    let stop: Bool
+
+    static func of(_ command: String) -> Patience {
+        switch command {
+        case "status": return Patience(seconds: 30, stop: true)
+        case "usage": return Patience(seconds: 100, stop: true)
+        case "preflight", "preflight-undo", "preflight-login": return Patience(seconds: 60, stop: true)
+        case "login": return Patience(seconds: 1000, stop: true)  // Someone is signing in; the helper gives up at 15 minutes.
+        default: return Patience(seconds: 300, stop: false)
+        }
+    }
+}
+
 final class AccountService {
     static let shared = AccountService()
-    func run(_ provider: Provider, _ command: String, _ value: String? = nil, started: ((Process) -> Void)? = nil) throws -> Data {
-        guard let script = Bundle.main.path(forResource: "account-switcher", ofType: nil) else {
-            throw ServiceFailure(message: "The installed app is missing its account handler. Reinstall from the same repository.")
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [script, provider.rawValue, command] + (value.map { [$0] } ?? [])
+    /// The bundled handler; tests put a stand-in here.
+    var handler = Bundle.main.path(forResource: "account-switcher", ofType: nil)
+    static let frozen = "macOS is not finishing a file operation, so this check is stuck. Restart this Mac to clear it; your saved logins are kept."
+
+    /// Runs a helper to its end or its limit, whichever comes first.
+    static func finish(_ process: Process, within patience: Patience, grace: Double = 3,
+                       started: ((Process) -> Void)? = nil) throws -> (Data, Data) {
         let out = Pipe(), err = Pipe(), output = ProcessOutput(), errors = ProcessOutput()
         process.standardOutput = out; process.standardError = err
+        let ended = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in ended.signal() }
         try process.run()
         started?(process)
         // Drain both pipes while running: interactive login can exceed a pipe buffer.
         let group = DispatchGroup()
         group.enter(); DispatchQueue.global().async { output.set(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
         group.enter(); DispatchQueue.global().async { errors.set(err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
-        process.waitUntilExit(); group.wait()
-        let data = output.get()
+        if ended.wait(timeout: .now() + patience.seconds) == .timedOut {
+            guard patience.stop else {
+                throw ServiceFailure(message: "This is taking much longer than usual and is still running. Wait for it to finish; if nothing changes, restart this Mac.", unfinished: true)
+            }
+            process.terminate()
+            if ended.wait(timeout: .now() + grace) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                if ended.wait(timeout: .now() + grace) == .timedOut { throw ServiceFailure(message: frozen) }
+            }
+            throw ServiceFailure(message: "The check took too long and was stopped. It runs again in a minute.")
+        }
+        // A program the helper started may still hold the pipe; the answer is already in.
+        _ = group.wait(timeout: .now() + grace)
+        return (output.get(), errors.get())
+    }
+
+    func run(_ provider: Provider, _ command: String, _ value: String? = nil, started: ((Process) -> Void)? = nil) throws -> Data {
+        guard let script = handler else {
+            throw ServiceFailure(message: "The installed app is missing its account handler. Reinstall from the same repository.")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [script, provider.rawValue, command] + (value.map { [$0] } ?? [])
+        let (data, _) = try Self.finish(process, within: .of(command), started: started)
         if process.terminationStatus != 0 {
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw ServiceFailure(message: obj?["error"] as? String ?? "The account handler could not finish. Your recovery files are retained.")
@@ -97,15 +142,16 @@ final class AccountModel: ObservableObject {
     @Published var snapshots: [Provider: ProviderSnapshot] = [:]
     @Published var errors: [Provider: String] = [:]
     @Published var busy: String? = nil
-    @Published var refreshing = false
+    /// Providers whose accounts are being read now. Each stands alone: a stuck one never holds up the other.
+    @Published var reading: Set<Provider> = []
     @Published var checking: Set<Provider> = []
     @Published var notice: String? = nil
     @Published var selection: String? = nil
     @Published var lastRefresh: Date? = nil
     @Published var canCancel = false
     var dismiss: (() -> Void)?
-    private var refreshCount = 0
-    private var queued: (() -> Void)?
+    private var checks: [Provider: Process] = [:]
+    private var queued: (provider: Provider, start: () -> Void)?
     private var historySyncAttempted = Set<String>()
     private var login: Process?
     private var cancelled = false
@@ -116,27 +162,26 @@ final class AccountModel: ObservableObject {
     // MARK: reading
 
     func refresh() {
-        guard !refreshing else { return }
-        refreshing = true; refreshCount = Provider.allCases.count
-        for provider in Provider.allCases {
+        for provider in Provider.allCases where !reading.contains(provider) {
+            reading.insert(provider)
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try JSONDecoder().decode(ProviderSnapshot.self, from: AccountService.shared.run(provider, "status")) }
                 DispatchQueue.main.async {
                     switch result {
                     case .success(let value):
-                        self.snapshots[provider] = value; self.errors[provider] = nil
+                        self.snapshots[provider] = value; self.errors[provider] = nil; self.lastRefresh = Date()
                         if provider == .anthropic { self.offerUsageSignIn(value) }
                     case .failure(let error): self.errors[provider] = error.localizedDescription
                     }
-                    self.refreshCount -= 1; self.refreshing = self.refreshCount > 0
-                    if !self.refreshing { self.lastRefresh = Date(); self.afterRefresh() }
+                    self.reading.remove(provider)
+                    self.afterRefresh(provider)
                 }
             }
         }
     }
 
-    private func afterRefresh() {
-        if let next = queued { queued = nil; next(); return }
+    private func afterRefresh(_ provider: Provider) {
+        if queued?.provider == provider { startQueued(); return }
         if busy == nil, let claude = snapshots[.anthropic], claude.ready, claude.history_pending == true,
            !historySyncAttempted.contains(claude.active) {
             historySyncAttempted.insert(claude.active)
@@ -150,9 +195,11 @@ final class AccountModel: ObservableObject {
             checking.insert(p)
             let value: String? = force ? (only ?? "all") : nil
             DispatchQueue.global(qos: .utility).async {
-                let result = Result { try AccountService.shared.run(p, "usage", value) }
+                let result = Result { try AccountService.shared.run(p, "usage", value, started: { process in
+                    DispatchQueue.main.async { if self.checking.contains(p) { self.checks[p] = process } }
+                }) }
                 DispatchQueue.main.async {
-                    self.checking.remove(p)
+                    self.checking.remove(p); self.checks[p] = nil
                     if case .failure(let error) = result, force { self.notice = error.localizedDescription }
                     self.refresh()
                 }
@@ -170,12 +217,26 @@ final class AccountModel: ObservableObject {
     func execute(_ provider: Provider, _ command: String, _ value: String? = nil, launch: Bool = false,
                  message: String? = nil, cancellable: Bool = false) {
         guard busy == nil else { return }
-        if refreshing {
-            queued = { self.execute(provider, command, value, launch: launch, message: message, cancellable: cancellable) }
-            return
-        }
+        // Answer the click at once, then let a read in progress finish, but only for a moment.
         busy = message ?? "Working with \(provider.product)…"
-        canCancel = cancellable; notice = nil; cancelled = false
+        canCancel = false; notice = nil; cancelled = false
+        // A limit check holds the account's lock. It ends early and safely; the check runs again afterwards.
+        checks[provider]?.terminate()
+        queued = (provider, { self.start(provider, command, value, launch: launch, cancellable: cancellable) })
+        if reading.contains(provider) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.startQueued() }
+        } else {
+            startQueued()
+        }
+    }
+
+    private func startQueued() {
+        guard let next = queued else { return }
+        queued = nil; next.start()
+    }
+
+    private func start(_ provider: Provider, _ command: String, _ value: String?, launch: Bool, cancellable: Bool) {
+        canCancel = cancellable
         DispatchQueue.global(qos: .userInitiated).async {
             let result: Result<Data, Error>
             if cancellable {
@@ -197,6 +258,7 @@ final class AccountModel: ObservableObject {
                     else { self.showAlert("Could not finish", error.localizedDescription) }
                 }
                 self.refresh()
+                self.checkUsage(provider)  // Only what is due, such as a check this action ended early.
             }
         }
     }

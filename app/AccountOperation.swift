@@ -14,8 +14,9 @@ struct AccountOperation {
         let preflight = command == "add" ? "preflight-login" : command == "undo" ? "preflight-undo" : "preflight"
         _ = try run(provider, preflight, command == "switch" ? value : nil)
         let wasRunning = try closeClaude()
-        var succeeded = false
-        defer { if wasRunning || (launch && succeeded) { openClaude() } }
+        var succeeded = false, unfinished = false
+        // Never open Claude while a switch may still be writing its files.
+        defer { if !unfinished && (wasRunning || (launch && succeeded)) { openClaude() } }
         // A graceful exit can finish flushing preferences after the first capture.
         // Retry only the explicit pre-write conflict; never retry unknown/partial writes.
         for attempt in 0..<3 {
@@ -23,6 +24,9 @@ struct AccountOperation {
                 let data = try run(provider, command, value)
                 succeeded = true
                 return data
+            } catch let error as ServiceFailure where error.unfinished {
+                unfinished = true
+                throw error
             } catch let error as ServiceFailure where command == "switch" && attempt < 2 &&
                 error.message == "Claude data changed before the switch. Retry after closing Claude." {
                 Thread.sleep(forTimeInterval: 0.25)

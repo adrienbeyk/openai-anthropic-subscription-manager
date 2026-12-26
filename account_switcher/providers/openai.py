@@ -147,8 +147,9 @@ class OpenAI:
         The login in use belongs to Codex itself: it is read without a refresh
         token, so it can never be renewed (rotated) from here."""
         with locked(self.state, wait=30, what='Codex account'):
-            usage.sweep(self.store, ('.staging-', '.codex-probe-'))
+            usage.sweep(self.store, ('.staging-',))
             usage.sweep(self.state, ('.codex-probe-',))
+            self._rescue_checks()
             running = self.side_open()
             self._reclaim(running)
             active = self.active()
@@ -170,7 +171,9 @@ class OpenAI:
             with ThreadPoolExecutor(max_workers=3) as pool:
                 readings = list(pool.map(probe, todo))
             for name, reading in zip(todo, readings):
-                if (name == active or name in running) and reading is None:
+                if usage.CANCEL.is_set() and not reading:
+                    continue  # Ended early for a switch: checked again later.
+                if (name == active or name in running) and not reading:
                     self.cache.update('openai', name, lambda e: e.update(checked=usage.now()))  # Keep the last good reading.
                     continue
                 self._record(name, reading)
@@ -216,11 +219,49 @@ class OpenAI:
                 for k in ('plan', 'email'):
                     if reading.get(k):
                         entry[k] = reading[k]
-            else:
+            elif reading is usage.SIGNED_OUT:
                 entry['needs_login'] = True
         self.cache.update('openai', name, change)
 
+    def _rescue_checks(self):
+        """Tidy up after limit checks that were cut off. Callers hold the lock.
+
+        A cut-off check may have just renewed a login, which uses up the saved
+        copy: put the newer one back before its temporary folder is removed.
+        """
+        for left in self.store.glob('.codex-probe-*'):
+            if left.is_symlink() or not left.is_dir() or self._holders('CODEX_HOME', str(left)):
+                continue
+            try:
+                new = (left / 'auth.json').read_bytes()
+                who, at = claims(new), self._renewed_at(new)
+                for name in self.profiles():
+                    saved = self.store / name / 'auth.json'
+                    old = saved.read_bytes()
+                    mine = claims(old)
+                    if who.get('account') and (who['account'], who.get('user')) == (mine.get('account'), mine.get('user')) \
+                            and at > self._renewed_at(old):
+                        atomic(saved, new)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue  # Not read or not saved: keep the folder.
+            shutil.rmtree(left, ignore_errors=True)
+
+    @staticmethod
+    def _renewed_at(auth_bytes):
+        try:
+            return str(json.loads(auth_bytes).get('last_refresh') or '')  # UTC, ISO: sorts by time.
+        except (ValueError, AttributeError):
+            return ''
+
     # -- actions --------------------------------------------------------------
+    def _email(self, name):
+        try:
+            return claims((self.store / name / 'auth.json').read_bytes()).get('email') or name
+        except OSError:
+            return name
+
     def login(self):
         """Browser sign-in. A known account is refreshed in place; a new one is saved by its email."""
         private_dir(self.store)
@@ -308,8 +349,12 @@ class OpenAI:
                     running = self.side_open()
                     if name in running:
                         raise SafetyError('This account is open side by side. Close that copy first, then switch.')
+                    self._rescue_checks()
                     self._reclaim(running)
-                return dict(message=self.run(*args))
+                out = self.run(*args)
+                # The engine reports in JSON for scripts; the panel shows a sentence.
+                return dict(message={'switch': 'Codex now uses %s.' % self._email(name),
+                                     'repair-projects': 'Codex projects restored.'}.get(command) or out or 'Done.')
         if command == 'doctor':
             return dict(message=self.run('doctor'))
         raise SafetyError('Unknown OpenAI action.')
@@ -370,6 +415,7 @@ class OpenAI:
             running = self.side_open()
             if name in running:
                 return {'message': '%s is already open side by side.' % (info.get('email') or name), 'name': name}
+            self._rescue_checks()
             self._reclaim(running)
             app_dir, home = self.side_paths(name)
             private_dir(app_dir)

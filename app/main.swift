@@ -58,7 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.busy == nil ? .terminateNow : .terminateCancel
+        // A sign-in waiting in the browser must not hold up quitting or a restart.
+        if model.canCancel { model.cancel(); return .terminateNow }
+        return model.busy == nil ? .terminateNow : .terminateCancel
     }
 }
 

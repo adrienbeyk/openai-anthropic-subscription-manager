@@ -364,8 +364,7 @@ class ClaudeTests(unittest.TestCase):
         fields = self.handler.auth(read_json(self.env.config)); changed = dict(fields); changed['lastKnownAccountUuid'] = B
         with patch.object(self.handler, 'auth', side_effect=[fields, changed]): self.handler.track_current()
         self.assertFalse((self.env.store / 'tracked.json').exists())
-        self.assertEqual(list(self.env.store.glob('.tracking-*')), [])
-        self.assertFalse((self.env.store / 'profiles').exists())
+        self.assertEqual(list((self.env.store / 'profiles').iterdir()), [])  # Nothing published, nothing left over.
 
     def test_auto_capture_uses_only_a_matching_account_email(self):
         write_json(self.home / '.claude.json', {'oauthAccount': {'accountUuid': A, 'emailAddress': 'personal@example.com'}})
@@ -549,18 +548,20 @@ class ClaudeTests(unittest.TestCase):
 
 class CodexCompatibilityTests(unittest.TestCase):
     def test_proven_engine_is_byte_identical(self):
-        expected = {'bin/codex-account-switch': '79d8a9f62c7ed5fab0c57a79016655b0fc363f00508a9459444cbeae845d50cd', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c'}
+        expected = {'bin/codex-account-switch': 'b27bcea5190e975fa576ddac6b06d0c6d7e04a2ed67920ecc3678dd5f854f956', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c'}
         for path, value in expected.items(): self.assertEqual(digest(ROOT / path), value)
 
     def test_openai_adapter_delegates_exact_switch_command(self):
         result = subprocess.CompletedProcess([], 0, 'done', '')
-        with patch('subprocess.run', return_value=result) as call:
-            OpenAI(ROOT / 'bin').action('switch', 'personal')
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'CODEX_ACCOUNTS_DIR': home + '/store'}), \
+                patch('subprocess.run', return_value=result) as call:
+            reply = OpenAI(ROOT / 'bin', home).action('switch', 'personal')
+        self.assertEqual(reply['message'], 'Codex now uses personal.')  # A sentence, never the engine's JSON.
         self.assertEqual(call.call_args.args[0], ['/bin/zsh', str(ROOT / 'bin/codex-account-switch'), 'switch', 'personal', '--launch'])
 
     def test_entrypoint_version(self):
         result = subprocess.run(['/usr/bin/python3', str(ROOT / 'bin/account-switcher'), 'version'], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0); self.assertEqual(json.loads(result.stdout)['version'], '2.1.1')
+        self.assertEqual(result.returncode, 0); self.assertEqual(json.loads(result.stdout)['version'], '2.1.2')
 
 
 if __name__ == '__main__': unittest.main()

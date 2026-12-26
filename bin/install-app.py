@@ -75,24 +75,31 @@ def main():
     for i, app in enumerate(installed):
         archive(app, backup / ("previous-app-%d.zip" % i))
         executables.add(str(app / "Contents/MacOS" / ours(app).get("CFBundleExecutable", "")))
-    stop(executables)
+    # Copy in first, then swap by renaming inside one folder. Moving a folder to another
+    # folder takes a disk-wide macOS lock: if that froze here, no app would be left.
+    mark = ".switcher-%d-" % os.getpid()
+    fresh = DESTINATION.with_name(mark + "new.noindex")
     moved, placed = [], False
     try:
+        subprocess.run(["/usr/bin/ditto", str(bundle), str(fresh)], check=True)
+        stop(executables)
         for i, app in enumerate(installed):
-            aside = backup / ("previous-bundle-%d.noindex" % i)
+            aside = app.with_name(mark + "previous-%d.noindex" % i)
             os.rename(app, aside)
             moved.append((app, aside))
-        os.rename(bundle, DESTINATION)
+        os.rename(fresh, DESTINATION)
         placed = True
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(DESTINATION)], check=True)
     except BaseException:
         if placed:
-            os.rename(DESTINATION, bundle)
+            os.rename(DESTINATION, fresh)
+        shutil.rmtree(fresh, ignore_errors=True)
         for app, aside in moved:
             os.rename(aside, app)
         raise
     for _, aside in moved:
         shutil.rmtree(aside)  # Each previous payload is byte-verified in its zip.
+    shutil.rmtree(bundle)  # The build folder keeps no second copy for macOS to find.
     print("Installed", DESTINATION, "version", info["CFBundleShortVersionString"])
     for app in LEGACY:
         if app in installed:

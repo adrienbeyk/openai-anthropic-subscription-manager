@@ -2,7 +2,7 @@
 #   brew tap adrienbeyk/subscription-manager https://github.com/adrienbeyk/openai-anthropic-subscription-manager
 #   brew install --cask subscription-manager
 cask "subscription-manager" do
-  version "2.1.1"
+  version "2.1.3"
   sha256 :no_check # Each release publishes its SHA-256 next to the disk image.
 
   url "https://github.com/adrienbeyk/openai-anthropic-subscription-manager/releases/download/v#{version}/SubscriptionManager.dmg"

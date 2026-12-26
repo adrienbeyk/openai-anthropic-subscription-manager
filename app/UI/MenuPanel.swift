@@ -12,6 +12,12 @@ struct MenuPanel: View {
             if let busy = model.busy {
                 BusyBanner(text: busy, detail: model.progress, cancel: model.canCancel ? { model.cancel() } : nil)
             }
+            if model.snapshots.values.contains(where: { $0.needs_restart == true }) {
+                Notice(symbol: "exclamationmark.triangle.fill",
+                       text: "Restart this Mac when you can. macOS has stopped finishing folder moves, so Codex and other apps can hang.",
+                       tint: .orange)
+                    .padding(.horizontal, 12).padding(.top, 8)
+            }
             ForEach(Provider.allCases) { provider in
                 ProviderSection(model: model, provider: provider)
                 if provider != Provider.allCases.last { Divider().padding(.horizontal, 14) }
@@ -272,7 +278,7 @@ struct Footer: View {
         HStack(spacing: 8) {
             Text(model.notice ?? updated)
                 .font(.system(size: 11)).foregroundStyle(.secondary)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .lineLimit(5).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Menu {
                 Button("Undo Last Claude Switch…") { model.undoClaude() }.disabled(model.busy != nil)

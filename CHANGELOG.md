@@ -9,7 +9,7 @@
 - Fixed: tidying old copies could freeze in the middle of a switch. Moving a folder now has a time limit, and nothing is removed when moves do not work.
 - Switching is quicker: it goes on as soon as Codex has closed or opened, instead of waiting a fixed time.
 - The panel shows each step and the seconds while something runs, and the menu bar icon changes until it is done.
-- When macOS itself has stopped finishing folder moves, the panel says that the Mac needs a restart. Codex can hang on sending in that state.
+- New: an early warning. Every ten minutes the app moves one tiny folder of its own. If macOS does not finish that, the panel says that the Mac needs a restart. In that state Codex can hang when you send a message, open blank or not open at all.
 - **Show Activity Log** in the menu: what ran, how long it took and how it ended. The log stays on your Mac and holds no tokens and no chats.
 
 ## 2.1.2

@@ -331,6 +331,46 @@ def folder_moves_frozen():
         return False
 
 
+PROBE = r"""import os, sys
+d = sys.argv[1]
+os.makedirs(d + '/a/x', exist_ok=True); os.makedirs(d + '/b', exist_ok=True)
+if not os.path.isdir(d + '/b/x'): os.rename(d + '/a/x', d + '/b/x')
+for part in ('b/x', 'b', 'a/x', 'a'):
+    try: os.rmdir(d + '/' + part)
+    except OSError: pass
+os.remove(d + '/pid')
+"""
+
+
+def needs_restart(slow=60, every=600):
+    """True while a tiny folder move, started by an earlier call, is still not finished.
+
+    Never waits. One probe runs at a time, so a Mac in the frozen state gets one stuck
+    process and no more, and a probe that was only slow clears the warning by itself.
+    """
+    here = HOME / 'folder-probe'
+    try:
+        here.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            pid, start = (here / 'pid').read_text().split(None, 1)
+            seen = _look(int(pid)) if start == _this_start() else None
+            if seen and (str(here) in seen[3] or 'E' in seen[0]):
+                return time.time() - (here / 'pid').stat().st_mtime > slow
+        except (OSError, ValueError):
+            pass
+        last = here / 'last'
+        if last.exists() and 0 <= time.time() - last.stat().st_mtime < every:
+            return False
+        last.touch()
+        child = subprocess.Popen([sys.executable or '/usr/bin/python3', '-I', '-c', PROBE, str(here)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        # The child may finish first; a leftover pid file is then recognised as ended.
+        (here / 'pid').write_text('%d %s' % (child.pid, _this_start()))
+    except OSError:
+        pass
+    return False
+
+
 def move_folder(source, target, wait=10):
     """Rename, also into another folder, without ever hanging on it.
 

@@ -52,6 +52,8 @@ struct ProviderSnapshot: Decodable {
     let blockers: [String]
     let pending: Bool
     let history_pending: Bool?
+    /// macOS has stopped finishing folder moves; only a restart of the Mac clears that.
+    let needs_restart: Bool?
 }
 
 struct ServiceFailure: LocalizedError {

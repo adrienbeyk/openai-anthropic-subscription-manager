@@ -149,6 +149,35 @@ class FolderMoveTests(Case):
             common.move_folder(a, b)
         self.assertFalse(common.folder_moves_frozen())
 
+    def probe(self, **limits):
+        return common.needs_restart(**limits)
+
+    def finished(self):
+        for _ in range(100):
+            if not (common.HOME / 'folder-probe/b').exists() and not (common.HOME / 'folder-probe/a').exists():
+                return True
+            time.sleep(0.05)
+
+    def test_a_healthy_mac_gets_no_warning_and_no_leftovers(self):
+        for _ in range(3):
+            self.assertFalse(self.probe(slow=0, every=0))
+            self.assertTrue(self.finished()); time.sleep(0.2)
+        self.assertLessEqual({p.name for p in (common.HOME / 'folder-probe').iterdir()}, {'pid', 'last'})
+
+    def test_an_unfinished_folder_move_asks_for_a_restart_until_it_ends(self):
+        with patch.object(common, 'PROBE', 'import time; time.sleep(60)'):
+            self.assertFalse(self.probe())
+        pid = int((common.HOME / 'folder-probe/pid').read_text().split()[0])
+        self.addCleanup(lambda: subprocess.run(['/bin/kill', '-9', str(pid)], capture_output=True))
+        start = common._this_start()
+        with patch.object(subprocess, 'Popen', side_effect=AssertionError('one probe at a time')), \
+                patch.object(common, '_this_start', return_value=start), \
+                patch.object(common, '_look', return_value=('U', 'x', '0:00.01', 'python %s' % (common.HOME / 'folder-probe'))):
+            self.assertFalse(self.probe(slow=60, every=0))  # It may still be only slow.
+            self.assertTrue(self.probe(slow=0, every=0))
+        os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
+        self.assertFalse(self.probe(slow=0, every=0))
+
     def test_a_child_that_ignores_everything_is_left_behind(self):
         class Deaf(subprocess.Popen):
             def kill(self): pass

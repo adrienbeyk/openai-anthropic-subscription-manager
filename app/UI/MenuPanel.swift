@@ -10,7 +10,7 @@ struct MenuPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             if let busy = model.busy {
-                BusyBanner(text: busy, cancel: model.canCancel ? { model.cancel() } : nil)
+                BusyBanner(text: busy, detail: model.progress, cancel: model.canCancel ? { model.cancel() } : nil)
             }
             ForEach(Provider.allCases) { provider in
                 ProviderSection(model: model, provider: provider)
@@ -178,6 +178,11 @@ struct AccountRow: View {
             if profile.isActive {
                 Text("In use").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     .padding(.trailing, 2)
+                if provider == .openai {
+                    PillButton(title: "Reopen Codex") { model.reopenCodex() }
+                        .disabled(model.busy != nil)
+                        .help("Close and reopen Codex when it is blank, stuck or does not open. The account and chats stay.")
+                }
             } else if profile.isSide {
                 PillButton(title: "Close", prominent: true) { model.closeSide(provider, profile) }
                     .disabled(model.busy != nil)
@@ -277,6 +282,7 @@ struct Footer: View {
                     }
                 }
                 .disabled(model.busy != nil)
+                Button("Show Activity Log") { model.showLog() }
                 Divider()
                 Button("Quit AI Subscription Manager") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
@@ -299,12 +305,18 @@ struct Footer: View {
 
 struct BusyBanner: View {
     let text: String
+    var detail: String? = nil
     let cancel: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 16, height: 16)
-            Text(text).font(.system(size: 12)).lineLimit(2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(text).font(.system(size: 12)).lineLimit(2)
+                if let detail {
+                    Text(detail).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Spacer()
             if let cancel { PillButton(title: "Cancel", action: cancel) }
         }

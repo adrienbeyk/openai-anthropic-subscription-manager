@@ -437,13 +437,33 @@ class ProcessHelperTests(unittest.TestCase):
 
 
 class EngineSideTests(unittest.TestCase):
-    def test_codex_is_opened_anew_when_macos_only_finds_a_frozen_copy(self):
-        stubs = 'note() { print -- "$*" }\nother_copy_pids() { :; }\nopen() { print -- "open $*"; [[ "$1" == -n ]] && up=1; return 0 }\n' \
-                'app_is_running() { [ -n "${up:-}" ] }\n'
+    OPEN = 'note() { print -- "note $*" }\nstep() { :; }\nother_copy_pids() { :; }\nmain_pid() { print 7; }\n' \
+           'profile_locks() { print -- "locks $*"; return ${LOCKS:-0} }\nstart_app() { print -- "open $*"; [[ "$1" == -n || -n "${PLAIN:-}" ]] && up=1; return 0 }\n' \
+           'app_is_running() { [ -n "${up:-}" ] }\ndead_copy() { [ -n "${DEAD:-}" ] }\n'
+
+    def opened(self, **env):
+        script = self.OPEN + '\n'.join(map(engine_function, ('wait_for', 'window_ready', 'open_app')))
         with tempfile.TemporaryDirectory() as t:
-            r = self.zsh(stubs + engine_function('open_app') + '\nopen_app /Applications/Example.app', t, CODEX_OPEN_TIMEOUT='1')
-        self.assertEqual(r.stdout.split('\n')[:2], ['open -a /Applications/Example.app', 'open -n -a /Applications/Example.app'])
-        self.assertNotIn('did not open', r.stdout)
+            r = self.zsh(script + '\nopen_app /Applications/Example.app; print "opened $OPENED"', t, CODEX_OPEN_TIMEOUT='1', **env)
+        return [line for line in r.stdout.splitlines() if not line.startswith('locks ready')]
+
+    def test_codex_opens_plainly_and_is_checked(self):
+        self.assertEqual(self.opened(PLAIN='1'), ['open -a /Applications/Example.app', 'opened yes'])
+
+    def test_codex_is_opened_anew_when_macos_only_finds_a_frozen_copy(self):
+        self.assertEqual(self.opened(), ['open -a /Applications/Example.app', 'open -n -a /Applications/Example.app', 'opened yes'])
+
+    def test_a_dead_copys_files_are_freed_before_opening(self):
+        self.assertEqual(self.opened(DEAD='1'), ['open -n -a /Applications/Example.app', 'opened yes'])
+
+    def test_a_window_without_its_data_is_not_called_open(self):
+        self.assertEqual(self.opened(PLAIN='1', LOCKS='1')[-1], 'opened no')
+
+    def test_reopen_closes_opens_and_reports(self):
+        stubs = 'err() { exit 1 }\nnote() { :; }\nfind_app() { print /A.app }\ntake_lock() { :; }\nstop_app() { print stop }\nopen_app() { print open; OPENED=yes }\ndead_copy() { return 1 }\n'
+        with tempfile.TemporaryDirectory() as t:
+            r = self.zsh(stubs + engine_function('report_open') + '\n' + engine_function('cmd_reopen') + '\ncmd_reopen', t)
+        self.assertEqual(r.stdout.split(), ['stop', 'open', 'opened:', 'yes'])
 
     def zsh(self, script, home, **env):
         return subprocess.run(['/bin/zsh', '-f', '-c', script], capture_output=True, text=True,

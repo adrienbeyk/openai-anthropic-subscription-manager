@@ -4,8 +4,9 @@ import json
 import signal
 from pathlib import Path
 import sys
+import time
 from . import VERSION, usage
-from .common import SafetyError
+from .common import SafetyError, log
 from .providers.openai import OpenAI
 from .providers.anthropic import Anthropic
 
@@ -22,9 +23,14 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     parser = argparse.ArgumentParser(description='AI Subscription Manager: OpenAI and Anthropic accounts on one Mac')
     parser.add_argument('provider', choices=['openai', 'anthropic', 'version'])
-    parser.add_argument('command', nargs='?', default='status', choices=['status', 'save', 'add', 'switch', 'sync-history', 'repair-projects', 'doctor', 'backup', 'verify-backup', 'undo', 'preflight', 'preflight-undo', 'preflight-login', 'usage', 'remove', 'login', 'side', 'close-side'])
+    parser.add_argument('command', nargs='?', default='status', choices=['status', 'save', 'add', 'switch', 'sync-history', 'reopen', 'repair-projects', 'doctor', 'backup', 'verify-backup', 'undo', 'preflight', 'preflight-undo', 'preflight-login', 'usage', 'remove', 'login', 'side', 'close-side'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
+    # Every change is logged; the reads that run by themselves only when slow or failed.
+    label = ' '.join(filter(None, (args.provider, args.command, args.value if args.provider == 'openai' else (args.value or '')[:8])))
+    quiet, began = args.command in ('status', 'usage', 'preflight', 'preflight-undo', 'preflight-login', 'doctor'), time.monotonic()
+    if not quiet and args.provider != 'version':
+        log('start: ' + label)
     try:
         if args.provider == 'version':
             result = {'version': VERSION}
@@ -79,9 +85,13 @@ def main():
                 result = handler.close_side(args.value)
             else:
                 raise SafetyError('Use Add Claude Account in the menu to sign in. Accounts are saved automatically.')
+        took = time.monotonic() - began
+        if args.provider != 'version' and (not quiet or took > (60 if args.command == 'usage' else 10)):
+            log('done: %s in %.1fs' % (label, took))
         print(json.dumps(result))
     except (SafetyError, OSError, ValueError) as error:
         # File contents, credentials, subprocess environments and tracebacks are never returned.
         message = str(error) if isinstance(error, SafetyError) else 'Local operation failed. Check file access and available space; original data is retained.'
+        log('failed: %s after %.1fs: %s' % (label, time.monotonic() - began, message))
         print(json.dumps({'error': message}))
         sys.exit(1)

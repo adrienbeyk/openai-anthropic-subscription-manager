@@ -240,7 +240,7 @@ class ProjectStateTests(unittest.TestCase):
         events = folder / "events"
         harness = folder / "harness.zsh"
         harness.write_text(prefix + '\nSCRIPT_DIR=' + repr(str(folder)) +
-                           '\nfind_app() { print /fixture.app; }\napp_is_running() { return 0; }\nstop_app() { print stop >> "$EVENTS"; }\nopen() { print launch >> "$EVENTS"; }\ncmd_switch old\n')
+                           '\nfind_app() { print /fixture.app; }\napp_is_running() { return 0; }\ndead_copy() { return 1; }\nother_copy_pids() { :; }\nwindow_ready() { return 0; }\nstop_app() { print stop >> "$EVENTS"; }\nstart_app() { print launch >> "$EVENTS"; }\ncmd_switch old\n')
         env = dict(os.environ, CODEX_HOME=str(self.home), CODEX_ACCOUNTS_DIR=str(self.store), EVENTS=str(events),
                    ACCOUNT_SWITCHER_STATE=str(folder / "state"))  # Never the lock of an installed app.
         result = subprocess.run(["/bin/zsh", str(harness)], env=env, capture_output=True, text=True)

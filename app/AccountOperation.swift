@@ -57,10 +57,18 @@ enum ClaudeLifecycle {
         return (folder as NSString).standardizingPath != (canonical as NSString).standardizingPath
     }
 
+    /// Ended, but macOS never finished closing it: it still counts as open and can do nothing more.
+    static func isDead(_ pid: pid_t) -> Bool {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&query, 4, &info, &size, nil, 0) == 0, size > 0 else { return true }
+        return info.kp_proc.p_flag & P_WEXIT != 0
+    }
+
     static func mainCopies() -> [NSRunningApplication] {
         var all: [NSRunningApplication] = []
         DispatchQueue.main.sync { all = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) }
-        return all.filter { !$0.isTerminated && !isOtherCopy($0.processIdentifier) }
+        return all.filter { !$0.isTerminated && !isDead($0.processIdentifier) && !isOtherCopy($0.processIdentifier) }
     }
 
     static func close() throws -> Bool {
@@ -74,7 +82,7 @@ enum ClaudeLifecycle {
         }
         guard accepted else { throw ServiceFailure(message: "Claude could not quit. Finish its current task, then retry.") }
         for _ in 0..<100 {
-            if applications.allSatisfy({ $0.isTerminated }) { return true }
+            if applications.allSatisfy({ $0.isTerminated || isDead($0.processIdentifier) }) { return true }
             Thread.sleep(forTimeInterval: 0.1)
         }
         // No force quit: the provider also checks surviving workers before any write.
@@ -84,9 +92,9 @@ enum ClaudeLifecycle {
     static func open() {
         DispatchQueue.global(qos: .userInitiated).async {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .filter { !$0.isTerminated && isOtherCopy($0.processIdentifier) }
+                .filter { !$0.isTerminated && (isDead($0.processIdentifier) || isOtherCopy($0.processIdentifier)) }
             let configuration = NSWorkspace.OpenConfiguration()
-            // With a second copy running, a plain open would only bring that copy forward.
+            // With a second copy running, or a dead one, a plain open would only address that copy.
             configuration.createsNewApplicationInstance = !others.isEmpty
             DispatchQueue.main.async {
                 NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/Applications/Claude.app"), configuration: configuration)

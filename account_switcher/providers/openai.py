@@ -20,7 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from ..common import SafetyError, atomic, locked, name_checked, private_dir, trash
+from ..common import Frozen, SafetyError, atomic, check_folder_moves, locked, name_checked, private_dir, trash
 from .. import side, usage
 
 SKIP = {'backups'}
@@ -59,7 +59,8 @@ class OpenAI:
     # -- engine ---------------------------------------------------------------
     def run(self, *args):
         # Callers hold the switcher lock; tell the engine so it does not wait for itself.
-        env = dict(os.environ, ACCOUNT_SWITCHER_LOCK_HELD='1', ACCOUNT_SWITCHER_STATE=str(self.state))
+        env = dict(os.environ, ACCOUNT_SWITCHER_LOCK_HELD='1', ACCOUNT_SWITCHER_STATE=str(self.state),
+                   ACCOUNT_SWITCHER_LOG=str(self.state.parent / 'activity.log'))
         result = subprocess.run(['/bin/zsh', str(self.script), *args], capture_output=True, text=True, env=env)
         if result.returncode:
             # The engine supplies its own actionable errors; no auth dump.
@@ -331,12 +332,27 @@ class OpenAI:
                 raise SafetyError('No saved Codex account with that name.')
             if name in self.side_open():
                 raise SafetyError('Close its side-by-side copy before removing this account.')
+            check_folder_moves(self.state)
             where = trash(d, 'Codex login ' + name, self.home)
             held = self.side_paths(name)[1] / 'auth.json'
             if held.is_file() and not held.is_symlink():
                 trash(held, 'Codex side-by-side login ' + name, self.home)  # Its chats stay.
             self.cache.drop('openai', name)
             return {'message': 'Removed %s. Its saved login is in the Trash.' % name, 'path': str(where)}
+
+    def _restart_advice(self, out):
+        """Codex installs its plugins by moving folders. When macOS no longer finishes that, a
+        sent message can hang, and only a restart of the Mac helps. Checked only after a copy
+        of Codex could not close, so it costs nothing on a healthy Mac."""
+        if 'dead: yes' not in out.splitlines():
+            return ''
+        try:
+            check_folder_moves(self.state)
+        except Frozen:
+            return ' macOS has stopped finishing folder moves, so Codex can hang when you send a message. Restart this Mac when you can.'
+        except OSError:
+            pass
+        return ''
 
     def action(self, command, name=None):
         if command in ('save', 'add', 'switch', 'repair-projects'):
@@ -352,9 +368,20 @@ class OpenAI:
                     self._rescue_checks()
                     self._reclaim(running)
                 out = self.run(*args)
-                # The engine reports in JSON for scripts; the panel shows a sentence.
-                return dict(message={'switch': 'Codex now uses %s.' % self._email(name),
+                # The engine reports in JSON for scripts; the panel shows a sentence, and a true one.
+                done = 'Codex now uses %s.' % self._email(name)
+                if out.endswith('opened: no'):
+                    done += ' Its window did not open properly. Choose Reopen Codex; if that does not help, restart this Mac.'
+                elif command == 'switch':
+                    done += self._restart_advice(out)
+                return dict(message={'switch': done,
                                      'repair-projects': 'Codex projects restored.'}.get(command) or out or 'Done.')
+        if command == 'reopen':
+            with locked(self.state, wait=60, what='Codex account'):
+                out = self.run('reopen')
+                if out.endswith('opened: no'):
+                    raise SafetyError('Codex was closed, but its window did not open properly. Restart this Mac; your account and chats are kept.')
+                return dict(message='Codex was reopened.' + self._restart_advice(out))
         if command == 'doctor':
             return dict(message=self.run('doctor'))
         raise SafetyError('Unknown OpenAI action.')

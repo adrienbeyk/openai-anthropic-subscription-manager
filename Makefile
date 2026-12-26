@@ -17,6 +17,7 @@ build:
 	cp app/AppIcon.icns "$(BUNDLE)/Contents/Resources/AppIcon.icns"
 	cp bin/codex-account-switch "$(BUNDLE)/Contents/Resources/codex-account-switch"
 	cp bin/codex-project-state.py "$(BUNDLE)/Contents/Resources/codex-project-state.py"
+	cp bin/codex-profile-locks.py "$(BUNDLE)/Contents/Resources/codex-profile-locks.py"
 	cp bin/account-switcher "$(BUNDLE)/Contents/Resources/account-switcher"
 	cp -R account_switcher "$(BUNDLE)/Contents/Resources/"
 	find "$(BUNDLE)/Contents/Resources/account_switcher" -name __pycache__ -type d -exec rm -rf {} +
@@ -53,7 +54,7 @@ clean:
 	rm -rf .build.noindex
 
 test:
-	/usr/bin/python3 -m unittest discover -s tests -v
+	/usr/bin/python3 -m unittest discover -s tests -t . -v
 	zsh -n bin/codex-account-switch
 	mkdir -p .build.noindex
 	swiftc -o .build.noindex/operation-tests app/AccountService.swift app/AccountOperation.swift tests/AccountOperationTests.swift

@@ -22,6 +22,8 @@ SCRIPT_DIR="${0:A:h}"
 
 err()  { print -r -- "error: $*" >&2; exit 1 }
 note() { print -r -- "$*" >&2 }
+# What is happening now. The menu bar app shows the newest step and keeps it in its log.
+step() { [ -z "${ACCOUNT_SWITCHER_LOG:-}" ] || print -r -- "$(date '+%Y-%m-%d %H:%M:%S') step: $*" >> "$ACCOUNT_SWITCHER_LOG" 2>/dev/null; return 0 }
 
 project_state() {
   [ -f "$SCRIPT_DIR/codex-project-state.py" ] || err "project-state helper missing; reinstall the complete app"
@@ -156,6 +158,8 @@ PY
 }
 
 app_is_running() { pgrep -qf "Contents/MacOS/(ChatGPT|Codex)$" }
+app_is_stopped() { ! app_is_running }
+agents_are_stopped() { [ -z "$(agent_pids)" ] }
 
 # Stop the desktop app AND its helper processes. Two non-obvious targets:
 #  1. the bundled agent (…/Contents/Resources/codex app-server) survives an app
@@ -200,16 +204,36 @@ agent_pids() {
     print -r -- "$pid"
   done
 }
-# Reopen the main copy. With a second copy running, plain `open -a` would only
-# bring that copy forward. The same happens with a copy that froze while quitting:
-# macOS still lists it as open. So check that the app came up, and start a new one if not.
+# A copy that ended but that macOS never finished closing still counts as open, and still
+# locks Codex's window data. Its name is all that is left of it: "(ChatGPT)", state E.
+dead_copy() { /bin/ps -axo stat=,comm= | grep -qE '^[^ ]*E[^ ]* +\((ChatGPT|Codex)\)' }
+profile_locks() {
+  [ -f "$SCRIPT_DIR/codex-profile-locks.py" ] || return 0
+  /usr/bin/python3 "$SCRIPT_DIR/codex-profile-locks.py" "$@" 2>/dev/null
+}
+# `open` waits for an answer, and a frozen copy never gives one: do not wait for it.
+start_app() { open "$@" </dev/null >/dev/null 2>&1 &! }
+wait_for() {  # $1 = seconds, rest = condition
+  local until=$((SECONDS + $1)); shift
+  while ! "$@"; do [ $SECONDS -lt $until ] || return 1; sleep 0.2; done
+}
+window_ready() { local pid=$(main_pid); [ -n "$pid" ] && profile_locks ready "$pid" }
+# Reopen the main copy, and check that it really came up with its window data. With a
+# second copy running, or a dead one, plain `open -a` would only address that copy.
+# Sets OPENED.
+OPENED=""
 open_app() {
-  local i
-  if [ -n "$(other_copy_pids)" ]; then open -n -a "$1"; else open -a "$1"; fi
-  for i in {1..${CODEX_OPEN_TIMEOUT:-8}}; do app_is_running && return 0; sleep 1; done
-  open -n -a "$1"
-  for i in {1..${CODEX_OPEN_TIMEOUT:-8}}; do app_is_running && return 0; sleep 1; done
-  note "the account is switched, but $(basename "$1" .app) did not open; open it from Applications"
+  local limit=${CODEX_OPEN_TIMEOUT:-8}
+  OPENED="no"
+  if dead_copy; then
+    step "Freeing files that an earlier Codex left locked"
+    profile_locks free >/dev/null || note "some of Codex's window data is still locked"
+  fi
+  step "Opening $(basename "$1" .app)"
+  if [ -n "$(other_copy_pids)" ] || dead_copy; then start_app -n -a "$1"; else start_app -a "$1"; fi
+  wait_for $limit app_is_running || { start_app -n -a "$1"; wait_for $limit app_is_running } || return 0
+  wait_for $((limit * 2)) window_ready && OPENED="yes"
+  return 0
 }
 # A process stuck inside macOS (state U or E) ignores every signal, a kill included.
 app_is_frozen() {
@@ -245,7 +269,8 @@ side_guard() {
   return 0
 }
 stop_app() {
-  local app="$1" deadline pid
+  local app="$1" pid
+  step "Closing $(basename "$app" .app)"
   if [ -n "$(other_copy_pids)" ]; then
     pid=$(main_pid); [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null
   else
@@ -253,13 +278,10 @@ stop_app() {
     osascript -e "with timeout of 10 seconds" -e "tell application \"$(basename "$app" .app)\" to quit" \
       -e "end timeout" >/dev/null 2>&1
   fi
-  deadline=$((SECONDS + QUIT_TIMEOUT))
-  while app_is_running && [ $SECONDS -lt $deadline ]; do sleep 1; done
-  app_is_running && { pkill -TERM -f "Contents/MacOS/(ChatGPT|Codex)$"; sleep 3; }
-  app_is_running && { pkill -KILL -f "Contents/MacOS/(ChatGPT|Codex)$"; sleep 1; }
+  wait_for $QUIT_TIMEOUT app_is_stopped || { pkill -TERM -f "Contents/MacOS/(ChatGPT|Codex)$"; wait_for 3 app_is_stopped } \
+    || { pkill -KILL -f "Contents/MacOS/(ChatGPT|Codex)$"; wait_for 2 app_is_stopped }
   pid=$(agent_pids); [ -n "$pid" ] && kill -TERM ${=pid} 2>/dev/null
-  sleep 2
-  pid=$(agent_pids); [ -n "$pid" ] && kill -KILL ${=pid} 2>/dev/null
+  wait_for 2 agents_are_stopped || { pid=$(agent_pids); [ -n "$pid" ] && kill -KILL ${=pid} 2>/dev/null; wait_for 2 agents_are_stopped }
   app_is_running && app_is_frozen && err "$(basename "$app" .app) is frozen inside macOS and cannot be closed. Restart this Mac, then switch. Nothing was changed."
   app_is_running && err "could not stop $(basename "$app"); close it manually and retry"
   return 0
@@ -361,12 +383,31 @@ cmd_switch() {
   stop_app "$app"
   [ -n "$act" ] && capture_quota_for "$act"
   # One checked, backed-up transaction handles state, tokens, and the marker.
+  step "Changing the account"
   project_state switch "$target" --apply || return 1
 
   if [ $was_running -eq 1 ] || [ "${2:-}" = "--launch" ]; then
     open_app "$app"
+    report_open "$app"
   fi
   note "switched to '$target' ($(auth_identity "$STORE/$target/auth.json"))"
+}
+
+# These last lines tell the menu bar app whether Codex's window came up, and whether macOS
+# still keeps a copy that it could not finish closing.
+report_open() {
+  dead_copy && print -r -- "dead: yes"
+  print -r -- "opened: $OPENED"
+  [ "$OPENED" = "yes" ] || note "$(basename "$1" .app) did not open properly; try: codex-account-switch reopen"
+}
+
+# For a Codex that is blank, stuck on sending, or does not open. Same account, same chats.
+cmd_reopen() {
+  local app; app=$(find_app) || err "Codex desktop app not found"
+  take_lock
+  stop_app "$app"
+  open_app "$app"
+  report_open "$app"
 }
 
 cmd_repair_projects() {
@@ -419,10 +460,11 @@ case "${1:-}" in
   save)    shift; cmd_save "$@" ;;
   add)     shift; cmd_add "$@" ;;
   switch)  shift; cmd_switch "$@" ;;
+  reopen)  cmd_reopen ;;
   quota)   cmd_quota ;;
   doctor)  cmd_doctor ;;
   repair-projects) shift; cmd_repair_projects "$@" ;;
-  version) print -r -- "1.3.1" ;;
+  version) print -r -- "1.4.0" ;;
   *) cat >&2 <<'EOF'
 codex-account-switch — account switching for the OpenAI Codex macOS desktop app
 
@@ -430,6 +472,7 @@ usage:
   codex-account-switch save <name>     save the currently signed-in account as a profile
   codex-account-switch add <name>      sign a new account in (browser) and save it
   codex-account-switch switch <name>   stop app, swap credentials, relaunch — conversations stay
+  codex-account-switch reopen          close and reopen Codex when it is blank or stuck
   codex-account-switch list [--json]   show profiles (* = active) with last-known quota
   codex-account-switch current         active profile + live identity
   codex-account-switch quota           tier + rate-limit status (from local activity logs)

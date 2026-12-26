@@ -231,7 +231,11 @@ class ClaudeTests(unittest.TestCase):
         self.assertIn('personal', s)
 
     def test_no_keychain_access_or_runtime_stop(self):
-        with patch('subprocess.run', side_effect=AssertionError('no external commands')), patch('subprocess.check_output', side_effect=AssertionError('no external commands')):
+        real = subprocess.run
+        def only_ps(argv, *a, **k):  # Its own start time, to sign the lock with.
+            if argv[0] != '/bin/ps': raise AssertionError('no external commands')
+            return real(argv, *a, **k)
+        with patch('subprocess.run', side_effect=only_ps), patch('subprocess.check_output', side_effect=AssertionError('no external commands')):
             self.setup_profiles(); self.handler.switch('personal'); self.handler.undo()
 
     def test_optional_history_backup_does_not_block_auth_only_switch(self):
@@ -548,7 +552,7 @@ class ClaudeTests(unittest.TestCase):
 
 class CodexCompatibilityTests(unittest.TestCase):
     def test_proven_engine_is_byte_identical(self):
-        expected = {'bin/codex-account-switch': 'b27bcea5190e975fa576ddac6b06d0c6d7e04a2ed67920ecc3678dd5f854f956', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c'}
+        expected = {'bin/codex-account-switch': '7bcf3f1ff2128ffed43241b2fb03f60760462376925bca87fdff310681925983', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c', 'bin/codex-profile-locks.py': '24b2c1c90572a0a9c7698126c7189acaf86babced0b539dc9a30e9ea34d3af4f'}
         for path, value in expected.items(): self.assertEqual(digest(ROOT / path), value)
 
     def test_openai_adapter_delegates_exact_switch_command(self):
@@ -561,7 +565,7 @@ class CodexCompatibilityTests(unittest.TestCase):
 
     def test_entrypoint_version(self):
         result = subprocess.run(['/usr/bin/python3', str(ROOT / 'bin/account-switcher'), 'version'], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0); self.assertEqual(json.loads(result.stdout)['version'], '2.1.2')
+        self.assertEqual(result.returncode, 0); self.assertEqual(json.loads(result.stdout)['version'], '2.1.3')
 
 
 if __name__ == '__main__': unittest.main()

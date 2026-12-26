@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -7,12 +8,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let popover = NSPopover()
     var refreshTimer: Timer?
     var usageTimer: Timer?
+    private var working: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "person.2.crop.square.stack", accessibilityDescription: "AI Subscription Manager")
-            button.image?.isTemplate = true
+            // The panel closes when another app comes forward, so the icon shows that work goes on.
+            working = model.$busy.map { $0 != nil }.removeDuplicates().sink { busy in
+                button.image = NSImage(systemSymbolName: busy ? "arrow.triangle.2.circlepath" : "person.2.crop.square.stack",
+                                       accessibilityDescription: busy ? "AI Subscription Manager, working" : "AI Subscription Manager")
+                button.image?.isTemplate = true
+            }
             button.target = self
             button.action = #selector(toggle(_:))
         }

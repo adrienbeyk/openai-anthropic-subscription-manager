@@ -23,7 +23,7 @@ import uuid
 from .. import backup, side, usage
 from concurrent.futures import ThreadPoolExecutor
 from ..claude_history import UUID, CodeHistory, share_chats
-from ..common import SafetyError, atomic, digest, locked, name_checked, private_dir, read_json, trash, write_json
+from ..common import SafetyError, atomic, check_folder_moves, digest, folder_moves_frozen, locked, move_folder, name_checked, private_dir, read_json, trash, write_json
 
 AUTH_KEYS = ('oauth:tokenCache', 'oauth:tokenCacheV2', 'lastKnownAccountUuid')
 COOKIE_FILES = ('Cookies', 'Cookies-journal', 'Cookies-wal', 'Cookies-shm')
@@ -713,11 +713,13 @@ class Anthropic:
             return None
         holder = private_dir(self.env.store / ('.retired-' + uuid.uuid4().hex[:8]))
         for p in paths:
-            os.rename(p, holder / p.name)
+            move_folder(p, holder / p.name)
         return trash(holder, label, self.env.home)
 
     def _prune_quietly(self, snapshots=False):
         """Best-effort tidying: a failure here must never undo or fail real work."""
+        if folder_moves_frozen():
+            return  # It would fail again, once a minute.
         try:
             for leftover in self.env.store.glob('.retired-*'):
                 if leftover.is_dir() and not leftover.is_symlink():
@@ -1198,6 +1200,7 @@ class Anthropic:
                 raise SafetyError('Unknown Claude account.')
             if identity in self.side_open() or self.side_dir(identity).name in self._copies():
                 raise SafetyError('Close its side-by-side copy before removing this account.')
+            check_folder_moves(self.env.store)  # Its copies go to the Trash: find out first, not halfway.
             label = tracked['accounts'].get(identity, {}).get('label', 'Claude ' + identity[:8])
             d = self.usage_dir(identity)
             if d.exists():

@@ -166,6 +166,21 @@ import Foundation
             }
             precondition(seen.contains("openai switch b"), "The click was lost behind a frozen check")
         }
+        try check("The newest step of the running action is shown, never an older one") {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-log-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            ActivityLog.file = file
+            precondition(ActivityLog.step(since: Date()) == nil)
+            try Data("2026-01-01 10:00:00 step: Closing ChatGPT\n2026-01-01 10:00:04 step: Opening ChatGPT\n2026-01-01 10:00:05 done: openai switch b in 5.0s\n".utf8).write(to: file)
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            precondition(ActivityLog.step(since: f.date(from: "2026-01-01 10:00:00")!) == "Opening ChatGPT")
+            precondition(ActivityLog.step(since: f.date(from: "2026-01-01 10:00:06")!) == nil)
+        }
+        check("A program that has ended is told apart from a running one") {
+            precondition(!ClaudeLifecycle.isDead(getpid()))
+            let p = shell("exit 0"); try! p.run(); p.waitUntilExit()
+            precondition(ClaudeLifecycle.isDead(p.processIdentifier))
+        }
         print("Passed \(passed) lifecycle and label checks.")
     }
 }

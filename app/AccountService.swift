@@ -87,6 +87,25 @@ struct Patience {
     }
 }
 
+/// The helper's private, local record of what ran. Its newest step is shown while something runs.
+enum ActivityLog {
+    static var file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ai-account-switcher/activity.log")
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f
+    }()
+
+    static func step(since start: Date) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let end = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: end > 4096 ? end - 4096 : 0)
+        let text = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+        guard let line = text.split(separator: "\n").last(where: { $0.dropFirst(19).hasPrefix(" step: ") }),
+              String(line.prefix(19)) >= stamp.string(from: start) else { return nil }
+        return String(line.dropFirst(26))
+    }
+}
+
 final class AccountService {
     static let shared = AccountService()
     /// The bundled handler; tests put a stand-in here.
@@ -141,7 +160,10 @@ final class AccountService {
 final class AccountModel: ObservableObject {
     @Published var snapshots: [Provider: ProviderSnapshot] = [:]
     @Published var errors: [Provider: String] = [:]
-    @Published var busy: String? = nil
+    @Published var busy: String? = nil { didSet { if (busy == nil) != (oldValue == nil) { followProgress() } } }
+    /// What the action in progress is doing now, and for how long.
+    @Published var progress: String? = nil
+    private var ticker: Timer?
     /// Providers whose accounts are being read now. Each stands alone: a stuck one never holds up the other.
     @Published var reading: Set<Provider> = []
     @Published var checking: Set<Provider> = []
@@ -158,6 +180,18 @@ final class AccountModel: ObservableObject {
     /// After Add Claude Account: the accounts that existed, to offer the usage sign-in for the new one.
     private var claudeBeforeAdd: Set<String>?
     @Published var usageOffer: String? = nil
+
+    private func followProgress() {
+        ticker?.invalidate(); ticker = nil; progress = nil
+        guard busy != nil else { return }
+        let start = Date()
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            let seconds = Int(Date().timeIntervalSince(start))
+            let step = ActivityLog.step(since: start)
+            guard step != nil || seconds >= 3 else { return }
+            self?.progress = [step, "\(seconds)s"].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
 
     // MARK: reading
 
@@ -269,6 +303,18 @@ final class AccountModel: ObservableObject {
         guard !profile.isActive else { return }
         selection = nil
         execute(provider, "switch", profile.name, launch: true, message: "Switching \(provider.product) to \(profile.title)…")
+    }
+
+    /// For a Codex that is blank, stuck on sending, or does not open.
+    func reopenCodex() {
+        guard confirm("Close and reopen Codex?", "Use this when Codex is blank, stuck or does not open. Tasks running in Codex stop. The account and all chats stay.", "Reopen Codex") else { return }
+        selection = nil
+        execute(.openai, "reopen", message: "Reopening Codex…")
+    }
+
+    func showLog() {
+        if FileManager.default.fileExists(atPath: ActivityLog.file.path) { NSWorkspace.shared.open(ActivityLog.file) }
+        else { notice = "Nothing has been logged yet." }
     }
 
     func add(_ provider: Provider) {

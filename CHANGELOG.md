@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.3
+
+- New: **Reopen Codex** on the account in use, for a Codex that is blank, stuck or does not open. The account and all chats stay.
+- Fixed: Codex opened blank with "Something went wrong when opening your profile" after an earlier copy could not finish closing. The files that the dead copy still locks are now replaced by identical unlocked copies before Codex opens. The set-aside folders are removed after three days.
+- Fixed: the panel said "Codex now uses…" even when its window had not opened. It now checks that Codex really has its window data, and says so if not.
+- Fixed: one helper frozen by macOS blocked every later switch until the Mac was restarted. A frozen helper is now recognised and ended, and its lock is replaced. Helpers that are working, waiting for a sign-in or making a backup are never touched.
+- Fixed: tidying old copies could freeze in the middle of a switch. Moving a folder now has a time limit, and nothing is removed when moves do not work.
+- Switching is quicker: it goes on as soon as Codex has closed or opened, instead of waiting a fixed time.
+- The panel shows each step and the seconds while something runs, and the menu bar icon changes until it is done.
+- When macOS itself has stopped finishing folder moves, the panel says that the Mac needs a restart. Codex can hang on sending in that state.
+- **Show Activity Log** in the menu: what ran, how long it took and how it ended. The log stays on your Mac and holds no tokens and no chats.
+
 ## 2.1.2
 
 - Fixed: **Switch did nothing** and the spinner never stopped. One account check frozen by macOS left the panel waiting forever, so later clicks were silently put on hold. Every check now has a time limit, each provider is read on its own, and a click always answers at once.

@@ -108,7 +108,7 @@ def read_json(path):
 
 STALLED_AFTER = 600
 FROZEN_AFTER = 120
-ABANDONED_AFTER = 1800  # Longer than any real operation; a browser sign-in gives up at 15 minutes.
+ABANDONED_AFTER = 1800  # For a helper that is itself fine, but waits for a frozen child.
 
 
 def _look(pid):
@@ -160,10 +160,7 @@ def _stalled(lock, what):
 
 def _openers(path):
     """Pids that have the lock file open. Versions before 2.1.2 did not sign their lock."""
-    try:
-        out = subprocess.run(['/usr/sbin/lsof', '-t', '--', str(path)], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+    out = bounded(['/usr/sbin/lsof', '-t', '--', str(path)], 10)[1]
     return [int(n) for n in out.split() if n.isdigit() and int(n) != os.getpid()]
 
 
@@ -174,40 +171,54 @@ def _age(started):
         return 0
 
 
+def _descendants(pid):
+    out = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True).stdout
+    pairs = [tuple(map(int, line.split())) for line in out.splitlines() if len(line.split()) == 2]
+    found = [pid]
+    for parent in found:
+        found += [child for child, of in pairs if of == parent and child not in found]
+    return found[1:]
+
+
+def _frozen(pids, watch):
+    """Those that sat in the kernel for the whole time without using any CPU."""
+    first = {pid: _look(pid) for pid in pids}
+    left = [pid for pid in pids if first[pid] and first[pid][0].startswith('U')]
+    deadline = time.monotonic() + watch
+    while left and time.monotonic() < deadline:
+        time.sleep(0.5)
+        now = {pid: _look(pid) for pid in left}
+        left = [pid for pid in left if now[pid] and now[pid][0].startswith('U') and now[pid][1:3] == first[pid][1:3]]
+    return left
+
+
 def _dead_holder(lock, path, watch=4.0):
     """Pid of a holder that will never finish: this app's own helper, frozen inside macOS.
 
-    Frozen means that it has ended without closing, or that it sat in the kernel for the
-    whole time it was watched without using any CPU. Someone signing in is only waiting,
-    and a copy in progress uses CPU, so neither ever counts.
+    Being old is never enough. It must have ended without closing, or be frozen itself,
+    or have waited half an hour for a child that is frozen. Someone signing in is only
+    waiting, and a copy in progress uses CPU, so neither ever counts.
     """
     pid, since, started = _signature(lock)
     if pid and time.time() - since < FROZEN_AFTER:
         return None
+    dead = None
     for candidate in [pid] if pid else _openers(path):
-        first = _look(candidate)
-        if candidate == os.getpid() or not first:
+        seen = _look(candidate)
+        if candidate == os.getpid() or not seen:
             continue
-        ours = 'account-switcher' in first[3] and not re.search(r'account-switcher\S* \w+ (verify-)?backup', first[3])
-        if started and started != first[1]:
-            continue  # The number was reused by another program.
-        if 'E' in first[0]:
-            if started:
-                return candidate  # Ended, but macOS never closed it: its name is gone, its start time matches.
-            continue
-        age = _age(first[1])
-        if not ours or age < FROZEN_AFTER:
-            continue
-        if (time.time() - since if pid else age) > ABANDONED_AFTER:
-            return candidate
-        deadline, frozen = time.monotonic() + watch, first[0].startswith('U')
-        while frozen and time.monotonic() < deadline:
-            time.sleep(0.5)
-            now = _look(candidate)
-            frozen = bool(now) and now[0].startswith('U') and now[1:3] == first[1:3]
-        if frozen:
-            return candidate
-    return None
+        if started and started != seen[1]:
+            return None  # The number was reused by another program.
+        if started and 'E' in seen[0]:
+            return candidate  # Ended, but macOS never closed it: its name is gone, its start time matches.
+        ours = 'account-switcher' in seen[3] and not re.search(r'account-switcher\S* \w+ (verify-)?backup', seen[3])
+        held = time.time() - since if pid else _age(seen[1])
+        if not ours or _age(seen[1]) < FROZEN_AFTER:
+            return None
+        if not _frozen([candidate], watch) and not (held > ABANDONED_AFTER and _frozen(_descendants(candidate), watch)):
+            return None  # An unsigned lock: any healthy program that has it open may be the holder.
+        dead = candidate
+    return dead
 
 
 def _take(lock):
@@ -345,8 +356,8 @@ os.remove(d + '/pid')
 def needs_restart(slow=60, every=600):
     """True while a tiny folder move, started by an earlier call, is still not finished.
 
-    Never waits. One probe runs at a time, so a Mac in the frozen state gets one stuck
-    process and no more, and a probe that was only slow clears the warning by itself.
+    Never waits. No new probe starts while one runs, so a frozen Mac does not collect
+    stuck processes, and a probe that was only slow clears the warning by itself.
     """
     here = HOME / 'folder-probe'
     try:

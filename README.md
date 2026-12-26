@@ -179,6 +179,16 @@ A reading older than 3 hours is drawn in gray. A limit whose reset time has pass
 </details>
 
 <details>
+<summary><b>Codex is blank, stuck on sending, or does not open. What now?</b></summary>
+
+1. Click the Codex account in use, then **Reopen Codex**. It closes Codex, frees files that an earlier copy left locked, opens it again and checks that the window came up. Your account and chats stay; tasks running in Codex stop.
+2. If the panel says **Restart this Mac when you can**, do that. macOS has stopped finishing folder moves, and only a restart clears it. Until then, Codex and other apps can hang.
+
+**⋯ → Show Activity Log** lists what the app did, how long it took and how it ended. The log stays on your Mac in `~/.ai-account-switcher/activity.log`. It contains your saved account names, so look through it before you share it.
+
+</details>
+
+<details>
 <summary><b>How do I uninstall it?</b></summary>
 
 ```sh
@@ -196,6 +206,7 @@ account-switcher openai status          # accounts, plans, limits (JSON, no toke
 account-switcher openai usage all       # check limits now
 account-switcher openai login           # add an account through the browser
 account-switcher openai switch <name>
+account-switcher openai reopen          # close and reopen Codex when it is blank or stuck
 account-switcher openai remove <name>   # saved login to the Trash
 account-switcher openai side <name>     # open side by side; close-side <name> quits it
 account-switcher anthropic status

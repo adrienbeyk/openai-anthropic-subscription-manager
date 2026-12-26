@@ -92,6 +92,7 @@ class LockRecoveryTests(Case):
         for since, state, args, started in (
                 (30, 'U', 'account-switcher openai switch b', None),            # Only just started.
                 (900, 'S', 'account-switcher anthropic login x', None),         # Someone is signing in.
+                (90000, 'S', 'account-switcher openai add x', None),            # However long that takes.
                 (3600, 'U', 'account-switcher anthropic backup /x', None),      # A long copy.
                 (3600, 'U', 'some-other-program', None),
                 (3600, 'U', 'account-switcher openai usage', 'Fri Dec 25 01:00:00 2026')):  # A reused number.
@@ -107,6 +108,33 @@ class LockRecoveryTests(Case):
         ticks = iter(range(1000))
         with patch.object(common, '_look', lambda pid: ('U', started, '0:%05.2f' % next(ticks), 'account-switcher openai switch b')), \
                 self.assertRaises(SafetyError):
+            self.take(folder)
+        self.assertIsNone(p.poll())
+
+    def test_a_helper_waiting_for_a_frozen_child_is_ended(self):
+        for since, children, taken in ((3600, [], False), (600, [7], False), (3600, [7], True)):
+            with self.subTest(since=since, children=children), tempfile.TemporaryDirectory(dir=self.root) as t:
+                base, self.root = self.root, Path(t)
+                folder, p, _ = self.held(since)
+                self.root = base
+                with self.looks(p, 'S'), patch.object(common, '_descendants', return_value=children), \
+                        patch.object(common, '_frozen', lambda pids, watch: [n for n in pids if n == 7]):
+                    if taken:
+                        self.assertTrue(self.take(folder))
+                    else:
+                        self.assertRaises(SafetyError, self.take, folder)
+                self.assertEqual(p.poll() is None and not taken, not taken)
+
+    def test_children_of_children_are_found(self):
+        p = self.child('import subprocess, sys\nc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\nprint("held", flush=True); c.wait()')
+        found = common._descendants(p.pid)
+        self.assertEqual(len(found), 1); self.assertIn(p.pid, common._descendants(os.getpid()))
+        self.addCleanup(lambda: [os.kill(n, signal.SIGKILL) for n in found if common._look(n)])
+        self.assertEqual(common._frozen(found, 0.6), [])  # Sleeping is not frozen.
+
+    def test_a_healthy_program_with_an_unsigned_lock_open_stops_the_recovery(self):
+        folder, p, _ = self.held(0, signed=False)
+        with self.looks(p, 'U'), patch.object(common, '_openers', return_value=[p.pid, os.getppid()]), self.assertRaises(SafetyError):
             self.take(folder)
         self.assertIsNone(p.poll())
 
@@ -153,15 +181,18 @@ class FolderMoveTests(Case):
         return common.needs_restart(**limits)
 
     def finished(self):
-        for _ in range(100):
-            if not (common.HOME / 'folder-probe/b').exists() and not (common.HOME / 'folder-probe/a').exists():
+        """Wait for the probe itself to end, not only for its folders to be gone."""
+        pid = int((common.HOME / 'folder-probe/pid').read_text().split()[0])
+        for _ in range(400):
+            seen = common._look(pid)
+            if not seen or 'Z' in seen[0]:
                 return True
             time.sleep(0.05)
 
     def test_a_healthy_mac_gets_no_warning_and_no_leftovers(self):
         for _ in range(3):
             self.assertFalse(self.probe(slow=0, every=0))
-            self.assertTrue(self.finished()); time.sleep(0.2)
+            self.assertTrue(self.finished())
         self.assertLessEqual({p.name for p in (common.HOME / 'folder-probe').iterdir()}, {'pid', 'last'})
 
     def test_an_unfinished_folder_move_asks_for_a_restart_until_it_ends(self):

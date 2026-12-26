@@ -448,10 +448,10 @@ class EngineSideTests(unittest.TestCase):
         return [line for line in r.stdout.splitlines() if not line.startswith('locks ready')]
 
     def test_codex_opens_plainly_and_is_checked(self):
-        self.assertEqual(self.opened(PLAIN='1'), ['open -a /Applications/Example.app', 'opened yes'])
+        self.assertEqual(self.opened(PLAIN='1'), ['locks tidy', 'open -a /Applications/Example.app', 'opened yes'])
 
     def test_codex_is_opened_anew_when_macos_only_finds_a_frozen_copy(self):
-        self.assertEqual(self.opened(), ['open -a /Applications/Example.app', 'open -n -a /Applications/Example.app', 'opened yes'])
+        self.assertEqual(self.opened(), ['locks tidy', 'open -a /Applications/Example.app', 'open -n -a /Applications/Example.app', 'opened yes'])
 
     def test_a_dead_copys_files_are_freed_before_opening(self):
         self.assertEqual(self.opened(DEAD='1'), ['open -n -a /Applications/Example.app', 'opened yes'])

@@ -228,6 +228,8 @@ open_app() {
   if dead_copy; then
     step "Freeing files that an earlier Codex left locked"
     profile_locks free >/dev/null || note "some of Codex's window data is still locked"
+  else
+    profile_locks tidy
   fi
   step "Opening $(basename "$1" .app)"
   if [ -n "$(other_copy_pids)" ] || dead_copy; then start_app -n -a "$1"; else start_app -a "$1"; fi

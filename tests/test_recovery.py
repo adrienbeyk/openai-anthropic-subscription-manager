@@ -281,8 +281,7 @@ class ProfileLockTests(Case):
         old, new = self.data / 'Default.locked-20200101-010101', self.data / ('Default.locked-' + time.strftime('%Y%m%d'))
         for d in (old, new): d.mkdir()
         (self.data / 'Default.locked-99999999').mkdir()
-        with self.dead():
-            locks.free(self.data, patience=0)
+        self.assertEqual(locks.main(['tidy', str(self.data)]), 0)
         for _ in range(50):
             if not old.exists(): break
             time.sleep(0.05)

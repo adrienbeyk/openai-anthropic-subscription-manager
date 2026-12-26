@@ -7,6 +7,7 @@ profile" and a blank window. Locks belong to a file, not to its name, so each lo
 folder is set aside under a new name and replaced by an identical copy.
 
   free  [folder]        do that, only for locks held by such dead copies of Codex
+  tidy  [folder]        remove what was set aside more than three days ago
   ready <pid> [folder]  exit 0 when that copy of Codex has its window data open
 
 Nothing is read into the output, nothing is signalled, and chats are not kept here.
@@ -159,6 +160,13 @@ def main(args):
         except (OSError, RuntimeError) as error:
             print("error: %s" % (error if isinstance(error, RuntimeError) else type(error).__name__), file=sys.stderr)
             return 1
+        return 0
+    if args[:1] == ["tidy"]:
+        data = Path(args[1]) if args[1:] else DATA
+        try:
+            tidy(data) if data.is_dir() else None
+        except OSError:
+            pass  # The next start of Codex tries again.
         return 0
     if args[:1] == ["ready"] and args[1:2] and args[1].isdigit():
         return 0 if ready(Path(args[2]) if args[2:] else DATA, int(args[1])) else 1

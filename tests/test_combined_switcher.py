@@ -552,7 +552,7 @@ class ClaudeTests(unittest.TestCase):
 
 class CodexCompatibilityTests(unittest.TestCase):
     def test_proven_engine_is_byte_identical(self):
-        expected = {'bin/codex-account-switch': '7bcf3f1ff2128ffed43241b2fb03f60760462376925bca87fdff310681925983', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c', 'bin/codex-profile-locks.py': '24b2c1c90572a0a9c7698126c7189acaf86babced0b539dc9a30e9ea34d3af4f'}
+        expected = {'bin/codex-account-switch': '4e980704f5411fe41a18c4766ec72b6591a02c892319e7f121d97423ddb410a2', 'bin/codex-project-state.py': '852d0aea258e51d05e21ab52cfe8a58cb21056314f50b4b61366d560a2921d7c', 'bin/codex-profile-locks.py': '2a33f39908fe2b1e0de39b2b06583a8b7ef6e303189e2b8901d31c5acb9e3bbc'}
         for path, value in expected.items(): self.assertEqual(digest(ROOT / path), value)
 
     def test_openai_adapter_delegates_exact_switch_command(self):
